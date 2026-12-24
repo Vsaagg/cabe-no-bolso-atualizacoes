@@ -1,0 +1,70 @@
+const CACHE_NAME = 'posso-comprar-v9.1';
+const STATIC_ASSETS = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/fonts/instrument-sans-latin.woff2',
+  '/fonts/instrument-sans-latin-ext.woff2',
+  '/pdf/pdf.min.js',
+  '/pdf/pdf.worker.min.js',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/icon-maskable-512.png'
+];
+
+self.addEventListener('install', event => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then(cache => cache.addAll(STATIC_ASSETS)).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', event => {
+  event.waitUntil(
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+const guardada = req => caches.match(req).then(cached => cached || caches.match('/index.html'));
+
+self.addEventListener('fetch', event => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  // Network-first para HTML/navegação: atualizações da Vercel chegam imediatamente no APK
+  if (req.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {
+    event.respondWith(
+      fetch(req)
+        .then(res => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(req, copy));
+          }
+          // Servidor com defeito: vale a última cópia boa. Login e redirecionamento seguem normais
+          return res.status >= 500 ? guardada(req).then(cached => cached || res) : res;
+        })
+        .catch(() => guardada(req))
+    );
+    return;
+  }
+
+  // Cache-first com atualização em segundo plano para ícones e manifest
+  event.respondWith(
+    caches.match(req).then(cached => {
+      const network = fetch(req)
+        .then(res => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => cached);
+      return cached || network;
+    })
+  );
+});
